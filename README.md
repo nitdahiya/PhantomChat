@@ -29,7 +29,7 @@ PhantomChat is a highly secure, end-to-end encrypted (E2EE), mobile-first web ch
 
 1.  **Clone the repository:**
     ```bash
-    git clone https://github.com/YOUR_USERNAME/PhantomChat.git
+    git clone https://github.com/nitdahiya/PhantomChat.git
     cd PhantomChat
     ```
 
