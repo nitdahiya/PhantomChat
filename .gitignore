@@ -28,7 +28,11 @@ env/
 
 # SQLite Database
 *.db
+*.db-*
 *.sqlite3
+
+# Testing
+.pytest_cache/
 
 # IDEs
 .vscode/

@@ -1,9 +1,10 @@
 /**
  * PhantomChat — Service Worker
- * Cache-first strategy for the app shell.
+ * Network-first for the app shell (so updates are picked up immediately),
+ * with cache fallback for offline use. API and WebSocket traffic is never cached.
  */
 
-const CACHE_NAME = "phantom-v3";
+const CACHE_NAME = "phantom-v3.1";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -12,12 +13,17 @@ const SHELL_ASSETS = [
   "/js/ui.js",
   "/js/app.js",
   "/manifest.json",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
 ];
 
 // Pre-cache the app shell on install
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS))
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -25,35 +31,40 @@ self.addEventListener("install", (event) => {
 // Clean old caches on activate
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((names) =>
-      Promise.all(
-        names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))
+    caches
+      .keys()
+      .then((names) =>
+        Promise.all(
+          names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))
+        )
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
-// Cache-first for shell, network-first for API/WS
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
+  const req = event.request;
+  if (req.method !== "GET") return;
 
-  // Skip API and WebSocket requests
-  if (url.pathname.startsWith("/api") || url.pathname.startsWith("/ws")) {
-    return;
-  }
+  const url = new URL(req.url);
+
+  // Only handle same-origin requests; skip API and WebSocket endpoints
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api") || url.pathname.startsWith("/ws")) return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((response) => {
-        // Cache successful GET responses
-        if (response.ok && event.request.method === "GET") {
+    fetch(req)
+      .then((response) => {
+        if (response.ok) {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return response;
-      });
-    }).catch(() => caches.match("/index.html"))
+      })
+      .catch(() =>
+        caches
+          .match(req)
+          .then((cached) => cached || caches.match("/index.html"))
+      )
   );
 });

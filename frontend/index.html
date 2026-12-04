@@ -5,8 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#0a0a0f">
   <meta name="description" content="PhantomChat — End-to-End Encrypted Disappearing Messages with PFS">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <script>
+    if (window.location.hostname === "0.0.0.0") {
+      window.location.replace(
+        window.location.protocol +
+          "//localhost" +
+          (window.location.port ? ":" + window.location.port : "") +
+          window.location.pathname +
+          window.location.search
+      );
+    }
+  </script>
   <title>PhantomChat</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👻</text></svg>">
@@ -18,13 +30,29 @@
 
   <!-- Lightbox -->
   <div id="image-lightbox" class="hidden">
-    <button id="lightbox-close" title="Close">✕</button>
+    <button id="lightbox-close" type="button" title="Close">✕</button>
     <img id="lightbox-image" src="" alt="Encrypted Image">
   </div>
 
-  <!-- Panic Cover -->
-  <div id="panic-cover" class="hidden">
-    <iframe src="about:blank" id="panic-iframe" title="Wikipedia" sandbox="allow-scripts allow-same-origin"></iframe>
+  <!-- Instant Panic Cover (Zero-latency, Offline-ready, Focus-safe) -->
+  <div id="panic-cover" class="hidden" aria-hidden="true">
+    <header class="wiki-header">
+      <div class="wiki-brand">
+        <span class="wiki-globe">🌐</span>
+        <div>
+          <div class="wiki-wordmark">WIKIPEDIA</div>
+          <div class="wiki-tagline">The Free Encyclopedia</div>
+        </div>
+      </div>
+      <div class="wiki-actions">
+        <button type="button" id="panic-random-btn" class="wiki-btn">Random article</button>
+      </div>
+    </header>
+    <article class="wiki-article">
+      <h1 id="panic-article-title">Harmonic oscillator</h1>
+      <div class="wiki-meta">From Wikipedia, the free encyclopedia</div>
+      <div id="panic-article-body" class="wiki-body"></div>
+    </article>
   </div>
 
   <!-- ===== AUTH SCREEN ===== -->
@@ -37,20 +65,22 @@
 
       <!-- Login / Register Tabs -->
       <div class="auth-tabs">
-        <button class="auth-tab active" id="tab-register" data-mode="register">Register</button>
-        <button class="auth-tab" id="tab-login" data-mode="login">Login</button>
+        <button type="button" class="auth-tab active" id="tab-register" data-mode="register">Register</button>
+        <button type="button" class="auth-tab" id="tab-login" data-mode="login">Login</button>
       </div>
 
-      <div class="auth-input-group">
-        <input type="text" id="handle-input" placeholder="Choose a handle..." maxlength="24" autocomplete="off" spellcheck="false">
-      </div>
-      <div id="handle-availability" class="availability-indicator"></div>
+      <form id="auth-form" autocomplete="off">
+        <div class="auth-input-group">
+          <input type="text" id="handle-input" name="username" placeholder="Choose a handle..." maxlength="24" autocomplete="username" spellcheck="false">
+        </div>
+        <div id="handle-availability" class="availability-indicator"></div>
 
-      <div class="auth-input-group">
-        <input type="password" id="password-input" placeholder="Password (min 4 chars)" minlength="4" maxlength="128" autocomplete="off">
-      </div>
+        <div class="auth-input-group">
+          <input type="password" id="password-input" name="password" placeholder="Password (min 4 chars)" minlength="4" maxlength="128" autocomplete="current-password">
+        </div>
 
-      <button id="register-btn" class="auth-btn" disabled>Create Account & Enter</button>
+        <button type="submit" id="register-btn" class="auth-btn" disabled>Create Account & Enter</button>
+      </form>
 
       <div id="auth-progress" class="auth-progress hidden">
         <div class="progress-track"><div class="progress-fill" id="auth-progress-bar"></div></div>
@@ -87,7 +117,8 @@
       <div class="contacts-label">Contacts</div>
       <div id="contact-list"></div>
       <div class="sidebar-footer">
-        <button id="delete-account-btn">🗑️ Delete Account</button>
+        <button type="button" id="logout-btn">🚪 Logout</button>
+        <button type="button" id="delete-account-btn">🗑️ Delete Account</button>
       </div>
     </aside>
 
@@ -95,10 +126,10 @@
     <main class="chat-main">
       <div class="chat-header">
         <div class="chat-header-left">
-          <button id="sidebar-toggle" title="Menu">☰</button>
-          <button id="mobile-back-btn" title="Back" class="hidden">←</button>
-          <span id="chat-header-name" style="color:var(--text-muted)">Select a contact</span>
-          <span class="encryption-badge" id="encryption-badge">🔒 E2EE</span>
+          <button type="button" id="sidebar-toggle" title="Menu">☰</button>
+          <button type="button" id="mobile-back-btn" title="Contacts" class="hidden">←</button>
+          <span id="chat-header-name" class="muted">Select a contact</span>
+          <span class="encryption-badge hidden" id="encryption-badge">🔒 E2EE</span>
           <span class="webrtc-badge relay hidden" id="webrtc-badge">RELAY</span>
         </div>
       </div>
@@ -119,11 +150,11 @@
         <!-- Emoji Picker -->
         <div id="emoji-picker" class="hidden"></div>
         <div class="input-row">
-          <button id="attach-btn" title="Attach file">📎</button>
+          <button type="button" id="attach-btn" title="Attach file">📎</button>
           <input type="file" id="file-input" accept="image/*,video/*,.pdf,.doc,.docx,.zip,.rar,.txt" style="display:none">
-          <button id="emoji-btn" title="Emoji">😊</button>
+          <button type="button" id="emoji-btn" title="Emoji">😊</button>
           <textarea id="message-input" placeholder="Type a message..." rows="1"></textarea>
-          <button id="send-btn" title="Send">▶</button>
+          <button type="button" id="send-btn" title="Send">▶</button>
         </div>
         <div id="image-preview-bar" class="hidden">
           <img id="image-preview-thumb" src="" alt="Preview">
@@ -131,13 +162,13 @@
             <div class="preview-name" id="image-preview-name"></div>
             <div class="preview-size" id="image-preview-size"></div>
           </div>
-          <button id="cancel-image-btn" title="Cancel">✕</button>
+          <button type="button" id="cancel-image-btn" title="Cancel">✕</button>
         </div>
         <div class="ttl-bar">
           <span class="ttl-label">⏱ Self-destruct:</span>
           <select id="ttl-select"></select>
           <div id="ttl-custom-container" class="hidden">
-            <input type="number" id="ttl-custom-input" min="5" max="86400" placeholder="sec">
+            <input type="number" id="ttl-custom-input" min="5" max="86400" value="45" placeholder="sec">
             <span class="ttl-unit">sec</span>
           </div>
         </div>
@@ -150,20 +181,23 @@
   <script src="/js/app.js"></script>
   <script>
     (function() {
-      const c = document.getElementById('particles');
+      const c = document.getElementById("particles");
       if (!c) return;
       for (let i = 0; i < 20; i++) {
-        const p = document.createElement('div');
-        p.className = 'particle';
+        const p = document.createElement("div");
+        p.className = "particle";
         const s = Math.random() * 4 + 2;
-        p.style.width = s + 'px'; p.style.height = s + 'px';
-        p.style.left = Math.random() * 100 + '%';
-        p.style.animationDuration = (Math.random() * 20 + 15) + 's';
-        p.style.animationDelay = (Math.random() * 10) + 's';
+        p.style.width = s + "px";
+        p.style.height = s + "px";
+        p.style.left = Math.random() * 100 + "%";
+        p.style.animationDuration = Math.random() * 20 + 15 + "s";
+        p.style.animationDelay = Math.random() * 10 + "s";
         c.appendChild(p);
       }
     })();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
   </script>
 </body>
 </html>
