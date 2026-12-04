@@ -1,38 +1,58 @@
 /**
- * PhantomChat — Cryptography Engine v3
- * ======================================
+ * PhantomChat — Cryptography Engine v3.1
+ * =======================================
  * Pure Web Crypto API. Zero external dependencies.
  *
- * V3 Changes:
- *   - Keys are now extractable: true (needed for password-encrypted vault storage)
- *   - Key vault: PBKDF2 → AES-GCM encrypt/decrypt of private keys
- *   - Server NEVER sees plaintext private keys
+ * Capabilities:
+ *   - ECDH P-384 + HKDF-SHA256 → AES-GCM-256 per-message PFS ratchet
+ *   - ECDSA P-384 signing & verification of sealed envelopes
+ *   - Zero-knowledge password vault (PBKDF2 310k SHA-256 → AES-GCM-256)
+ *   - Chunked Base64 encoding for large binary media (up to 50MB)
+ *   - Best-effort cryptographic memory shredding
  */
 
 const PhantomCrypto = (() => {
   "use strict";
 
-  const subtle = window.crypto.subtle;
-  const getRandomBytes = (n) => window.crypto.getRandomValues(new Uint8Array(n));
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
+  function isSupported() {
+    return Boolean(
+      window.isSecureContext &&
+      window.crypto &&
+      window.crypto.subtle &&
+      typeof window.crypto.getRandomValues === "function"
+    );
+  }
+
+  function getSubtle() {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error(
+        "Web Crypto API requires a secure context (HTTPS or http://localhost)."
+      );
+    }
+    return window.crypto.subtle;
+  }
+
+  const getRandomBytes = (n) => window.crypto.getRandomValues(new Uint8Array(n));
+
   // -------------------------------------------------------------------------
-  // Key Generation (V3: extractable for vault storage)
+  // Key Generation (extractable for zero-knowledge vault storage)
   // -------------------------------------------------------------------------
 
   async function generateECDHKeyPair() {
-    return subtle.generateKey(
+    return getSubtle().generateKey(
       { name: "ECDH", namedCurve: "P-384" },
-      true, // V3: extractable — needed for vault encrypt/export
+      true,
       ["deriveKey", "deriveBits"]
     );
   }
 
   async function generateECDSAKeyPair() {
-    return subtle.generateKey(
+    return getSubtle().generateKey(
       { name: "ECDSA", namedCurve: "P-384" },
-      true, // V3: extractable
+      true,
       ["sign", "verify"]
     );
   }
@@ -46,7 +66,7 @@ const PhantomCrypto = (() => {
   }
 
   async function generateEphemeralKeyPair() {
-    return subtle.generateKey(
+    return getSubtle().generateKey(
       { name: "ECDH", namedCurve: "P-384" },
       true,
       ["deriveKey", "deriveBits"]
@@ -58,31 +78,51 @@ const PhantomCrypto = (() => {
   // -------------------------------------------------------------------------
 
   async function exportPublicKey(publicKey) {
-    return subtle.exportKey("jwk", publicKey);
+    return getSubtle().exportKey("jwk", publicKey);
   }
 
   async function exportPrivateKey(privateKey) {
-    return subtle.exportKey("jwk", privateKey);
+    return getSubtle().exportKey("jwk", privateKey);
   }
 
   async function importECDHPublicKey(jwk) {
-    return subtle.importKey("jwk", jwk,
-      { name: "ECDH", namedCurve: "P-384" }, true, []);
+    return getSubtle().importKey(
+      "jwk",
+      jwk,
+      { name: "ECDH", namedCurve: "P-384" },
+      true,
+      []
+    );
   }
 
   async function importECDHPrivateKey(jwk) {
-    return subtle.importKey("jwk", jwk,
-      { name: "ECDH", namedCurve: "P-384" }, true, ["deriveKey", "deriveBits"]);
+    return getSubtle().importKey(
+      "jwk",
+      jwk,
+      { name: "ECDH", namedCurve: "P-384" },
+      true,
+      ["deriveKey", "deriveBits"]
+    );
   }
 
   async function importECDSAPublicKey(jwk) {
-    return subtle.importKey("jwk", jwk,
-      { name: "ECDSA", namedCurve: "P-384", hash: "SHA-384" }, true, ["verify"]);
+    return getSubtle().importKey(
+      "jwk",
+      jwk,
+      { name: "ECDSA", namedCurve: "P-384" },
+      true,
+      ["verify"]
+    );
   }
 
   async function importECDSAPrivateKey(jwk) {
-    return subtle.importKey("jwk", jwk,
-      { name: "ECDSA", namedCurve: "P-384" }, true, ["sign"]);
+    return getSubtle().importKey(
+      "jwk",
+      jwk,
+      { name: "ECDSA", namedCurve: "P-384" },
+      true,
+      ["sign"]
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -90,8 +130,13 @@ const PhantomCrypto = (() => {
   // -------------------------------------------------------------------------
 
   async function deriveVaultKey(password, salt) {
+    const subtle = getSubtle();
     const keyMaterial = await subtle.importKey(
-      "raw", encoder.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+      "raw",
+      encoder.encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveKey"]
     );
     return subtle.deriveKey(
       { name: "PBKDF2", salt, iterations: 310000, hash: "SHA-256" },
@@ -104,7 +149,7 @@ const PhantomCrypto = (() => {
 
   /**
    * Encrypt the user's private keys with their password.
-   * Returns a base64 string containing salt + iv + ciphertext.
+   * Returns a base64 string containing salt(16) + iv(12) + ciphertext.
    */
   async function encryptKeyVault(password, keys) {
     const vaultData = JSON.stringify({
@@ -118,13 +163,12 @@ const PhantomCrypto = (() => {
     const iv = getRandomBytes(12);
     const vaultKey = await deriveVaultKey(password, salt);
 
-    const ciphertext = await subtle.encrypt(
+    const ciphertext = await getSubtle().encrypt(
       { name: "AES-GCM", iv },
       vaultKey,
       encoder.encode(vaultData)
     );
 
-    // Pack: salt(16) + iv(12) + ciphertext
     const packed = new Uint8Array(16 + 12 + ciphertext.byteLength);
     packed.set(salt, 0);
     packed.set(iv, 16);
@@ -138,24 +182,34 @@ const PhantomCrypto = (() => {
    */
   async function decryptKeyVault(password, vaultBase64) {
     const packed = base64ToUint8Array(vaultBase64);
+    if (packed.byteLength <= 28) {
+      throw new Error("Corrupted key vault payload");
+    }
     const salt = packed.slice(0, 16);
     const iv = packed.slice(16, 28);
     const ciphertext = packed.slice(28);
 
     const vaultKey = await deriveVaultKey(password, salt);
 
-    const plaintext = await subtle.decrypt(
-      { name: "AES-GCM", iv },
-      vaultKey,
-      ciphertext
-    );
+    let plaintext;
+    try {
+      plaintext = await getSubtle().decrypt(
+        { name: "AES-GCM", iv },
+        vaultKey,
+        ciphertext
+      );
+    } catch {
+      throw new Error("Vault decryption failed (incorrect password)");
+    }
 
     const data = JSON.parse(decoder.decode(plaintext));
 
-    const ecdhPriv = await importECDHPrivateKey(data.ecdhPrivate);
-    const ecdhPub = await importECDHPublicKey(data.ecdhPublic);
-    const ecdsaPriv = await importECDSAPrivateKey(data.ecdsaPrivate);
-    const ecdsaPub = await importECDSAPublicKey(data.ecdsaPublic);
+    const [ecdhPriv, ecdhPub, ecdsaPriv, ecdsaPub] = await Promise.all([
+      importECDHPrivateKey(data.ecdhPrivate),
+      importECDHPublicKey(data.ecdhPublic),
+      importECDSAPrivateKey(data.ecdsaPrivate),
+      importECDSAPublicKey(data.ecdsaPublic),
+    ]);
 
     return {
       ecdh: { privateKey: ecdhPriv, publicKey: ecdhPub },
@@ -168,93 +222,115 @@ const PhantomCrypto = (() => {
   // -------------------------------------------------------------------------
 
   async function deriveSharedSecret(myPrivateKey, theirPublicKey) {
+    const subtle = getSubtle();
     const rawBits = await subtle.deriveBits(
       { name: "ECDH", public: theirPublicKey },
-      myPrivateKey, 384
+      myPrivateKey,
+      384
     );
     const hkdfKey = await subtle.importKey(
-      "raw", rawBits, { name: "HKDF" }, false, ["deriveKey"]
+      "raw",
+      rawBits,
+      { name: "HKDF" },
+      false,
+      ["deriveKey"]
     );
     return subtle.deriveKey(
-      { name: "HKDF", hash: "SHA-256",
+      {
+        name: "HKDF",
+        hash: "SHA-256",
         salt: encoder.encode("PhantomChat-v3-PFS-salt"),
-        info: encoder.encode("PhantomChat-E2EE-AES-GCM-256-PFS") },
+        info: encoder.encode("PhantomChat-E2EE-AES-GCM-256-PFS"),
+      },
       hkdfKey,
       { name: "AES-GCM", length: 256 },
-      true, ["encrypt", "decrypt"]
+      true,
+      ["encrypt", "decrypt"]
     );
   }
 
   // -------------------------------------------------------------------------
-  // Encryption / Decryption — Text
+  // Encryption / Decryption — Text & Binary
   // -------------------------------------------------------------------------
 
   async function encryptMessage(sharedKey, plaintext) {
     const iv = getRandomBytes(12);
-    const ciphertext = await subtle.encrypt(
-      { name: "AES-GCM", iv }, sharedKey, encoder.encode(plaintext)
+    const ciphertext = await getSubtle().encrypt(
+      { name: "AES-GCM", iv },
+      sharedKey,
+      encoder.encode(plaintext)
     );
     return { ciphertext, iv };
   }
 
   async function decryptMessage(sharedKey, ciphertext, iv) {
-    const buf = await subtle.decrypt({ name: "AES-GCM", iv }, sharedKey, ciphertext);
+    const buf = await getSubtle().decrypt(
+      { name: "AES-GCM", iv },
+      sharedKey,
+      ciphertext
+    );
     return decoder.decode(buf);
   }
 
-  // -------------------------------------------------------------------------
-  // Encryption / Decryption — Binary (images, videos, files)
-  // -------------------------------------------------------------------------
-
   async function encryptBinary(sharedKey, arrayBuffer) {
     const iv = getRandomBytes(12);
-    const ciphertext = await subtle.encrypt(
-      { name: "AES-GCM", iv }, sharedKey, arrayBuffer
+    const ciphertext = await getSubtle().encrypt(
+      { name: "AES-GCM", iv },
+      sharedKey,
+      arrayBuffer
     );
     return { ciphertext, iv };
   }
 
   async function decryptBinary(sharedKey, ciphertext, iv) {
-    return subtle.decrypt({ name: "AES-GCM", iv }, sharedKey, ciphertext);
+    return getSubtle().decrypt({ name: "AES-GCM", iv }, sharedKey, ciphertext);
   }
 
   // -------------------------------------------------------------------------
-  // Digital Signatures (ECDSA)
+  // Digital Signatures (ECDSA P-384 + SHA-384)
   // -------------------------------------------------------------------------
 
   async function signPayload(privateKey, data) {
-    return subtle.sign({ name: "ECDSA", hash: "SHA-384" }, privateKey, data);
+    return getSubtle().sign({ name: "ECDSA", hash: "SHA-384" }, privateKey, data);
   }
 
   async function verifySignature(publicKey, signature, data) {
-    return subtle.verify({ name: "ECDSA", hash: "SHA-384" }, publicKey, signature, data);
+    return getSubtle().verify(
+      { name: "ECDSA", hash: "SHA-384" },
+      publicKey,
+      signature,
+      data
+    );
   }
 
   // -------------------------------------------------------------------------
-  // Encoding Helpers
+  // Encoding Helpers (chunked for fast 50MB handling)
   // -------------------------------------------------------------------------
 
   function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.byteLength; i++) {
-      binary += String.fromCharCode(bytes[i]);
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const chunkSize = 0x8000; // 32 KB chunks
+    const parts = [];
+    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+      parts.push(
+        String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize))
+      );
     }
-    return btoa(binary);
-  }
-
-  function base64ToArrayBuffer(base64) {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes.buffer;
+    return btoa(parts.join(""));
   }
 
   function base64ToUint8Array(base64) {
     const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
     return bytes;
+  }
+
+  function base64ToArrayBuffer(base64) {
+    return base64ToUint8Array(base64).buffer;
   }
 
   // -------------------------------------------------------------------------
@@ -263,24 +339,32 @@ const PhantomCrypto = (() => {
 
   async function shredKey(key) {
     try {
-      const rawKey = await subtle.exportKey("raw", key);
+      const rawKey = await getSubtle().exportKey("raw", key);
       const view = new Uint8Array(rawKey);
       for (let i = 0; i < 3; i++) window.crypto.getRandomValues(view);
       view.fill(0);
-    } catch (e) {
-      console.debug("[Shredder] Key shred fallback.");
+    } catch {
+      // Non-raw key or unsupported export format
     }
   }
 
   async function shredEphemeralPrivateKey(privateKey) {
     try {
-      const rawKey = await subtle.exportKey("pkcs8", privateKey);
+      const rawKey = await getSubtle().exportKey("pkcs8", privateKey);
       const view = new Uint8Array(rawKey);
       for (let i = 0; i < 3; i++) window.crypto.getRandomValues(view);
       view.fill(0);
-    } catch (e) {
-      console.debug("[Shredder] Ephemeral key shred fallback.");
+    } catch {
+      // Best-effort memory overwrite
     }
+  }
+
+  async function shredIdentityKeys(keys) {
+    if (!keys) return;
+    await Promise.allSettled([
+      keys.ecdh?.privateKey ? shredEphemeralPrivateKey(keys.ecdh.privateKey) : null,
+      keys.ecdsa?.privateKey ? shredEphemeralPrivateKey(keys.ecdsa.privateKey) : null,
+    ]);
   }
 
   // -------------------------------------------------------------------------
@@ -288,30 +372,46 @@ const PhantomCrypto = (() => {
   // -------------------------------------------------------------------------
 
   async function buildSealedEnvelope({
-    senderId, recipientId, text, ttl,
-    ecdsaPrivate, recipientEcdhPublic,
-    mediaBuffer = null, mediaType = null, fileName = null,
+    senderId,
+    recipientId,
+    text,
+    ttl,
+    ecdsaPrivate,
+    recipientEcdhPublic,
+    mediaBuffer = null,
+    mediaType = null,
+    fileName = null,
   }) {
     const ephemeral = await generateEphemeralKeyPair();
-    const sharedKey = await deriveSharedSecret(ephemeral.privateKey, recipientEcdhPublic);
+    const sharedKey = await deriveSharedSecret(
+      ephemeral.privateKey,
+      recipientEcdhPublic
+    );
 
     const payloadObj = {
-      sender_id: senderId, text: text || "",
-      timestamp: Date.now(), ttl: ttl,
+      sender_id: senderId,
+      text: text || "",
+      timestamp: Date.now(),
+      ttl: ttl,
     };
 
     let encryptedMedia = null;
-    if (mediaBuffer && mediaType) {
+    const hasBinary = Boolean(mediaBuffer && mediaBuffer.byteLength !== undefined);
+    const safeMediaType = hasBinary
+      ? mediaType || "application/octet-stream"
+      : null;
+
+    if (hasBinary) {
       const mediaCrypt = await encryptBinary(sharedKey, mediaBuffer);
       encryptedMedia = {
         data: arrayBufferToBase64(mediaCrypt.ciphertext),
         iv: arrayBufferToBase64(mediaCrypt.iv),
-        type: mediaType,
+        type: safeMediaType,
         name: fileName || "file",
       };
       payloadObj.has_media = true;
-      payloadObj.media_type = mediaType;
-      payloadObj.file_name = fileName;
+      payloadObj.media_type = safeMediaType;
+      payloadObj.file_name = fileName || "file";
     }
 
     const payloadStr = JSON.stringify(payloadObj);
@@ -322,11 +422,9 @@ const PhantomCrypto = (() => {
     await shredEphemeralPrivateKey(ephemeral.privateKey);
     await shredKey(sharedKey);
 
-    // Determine type
     let envType = "message";
-    if (mediaBuffer) {
-      if (mediaType.startsWith("video/")) envType = "file";
-      else if (mediaType.startsWith("image/")) envType = "image";
+    if (hasBinary) {
+      if (safeMediaType.startsWith("image/")) envType = "image";
       else envType = "file";
     }
 
@@ -344,14 +442,31 @@ const PhantomCrypto = (() => {
   }
 
   // -------------------------------------------------------------------------
-  // High-Level: Open Sealed Envelope
+  // High-Level: Open Sealed Envelope (with ECDSA authenticity check)
   // -------------------------------------------------------------------------
 
-  async function openSealedEnvelope(envelope, myEcdhPrivate) {
+  async function openSealedEnvelope(
+    envelope,
+    myEcdhPrivate,
+    senderEcdsaPublic = null
+  ) {
+    const ciphertext = base64ToArrayBuffer(envelope.payload);
+
+    if (senderEcdsaPublic && envelope.signature) {
+      const sigBytes = base64ToArrayBuffer(envelope.signature);
+      const valid = await verifySignature(
+        senderEcdsaPublic,
+        sigBytes,
+        ciphertext
+      );
+      if (!valid) {
+        throw new Error("Invalid ECDSA signature — envelope rejected");
+      }
+    }
+
     const senderEphemeralPub = await importECDHPublicKey(envelope.sender_ecdh_pub);
     const sharedKey = await deriveSharedSecret(myEcdhPrivate, senderEphemeralPub);
 
-    const ciphertext = base64ToArrayBuffer(envelope.payload);
     const iv = base64ToUint8Array(envelope.iv);
     const plaintext = await decryptMessage(sharedKey, ciphertext, iv);
     const data = JSON.parse(plaintext);
@@ -363,16 +478,21 @@ const PhantomCrypto = (() => {
       const mc = base64ToArrayBuffer(envelope.media.data);
       const mi = base64ToUint8Array(envelope.media.iv);
       const mb = await decryptBinary(sharedKey, mc, mi);
-      mediaType = envelope.media.type;
+      mediaType = envelope.media.type || "application/octet-stream";
       fileName = envelope.media.name || "file";
       mediaBlob = new Blob([mb], { type: mediaType });
     }
 
     return {
-      senderId: data.sender_id, text: data.text,
-      timestamp: data.timestamp, ttl: data.ttl,
-      sharedKey, hasMedia: !!mediaBlob,
-      mediaBlob, mediaType, fileName,
+      senderId: data.sender_id,
+      text: data.text,
+      timestamp: data.timestamp,
+      ttl: data.ttl,
+      sharedKey,
+      hasMedia: Boolean(mediaBlob),
+      mediaBlob,
+      mediaType,
+      fileName,
     };
   }
 
@@ -380,17 +500,31 @@ const PhantomCrypto = (() => {
   // Public API
   // -------------------------------------------------------------------------
   return {
-    generateKeyPairs, generateEphemeralKeyPair,
-    exportPublicKey, exportPrivateKey,
-    importECDHPublicKey, importECDHPrivateKey,
-    importECDSAPublicKey, importECDSAPrivateKey,
+    isSupported,
+    generateKeyPairs,
+    generateEphemeralKeyPair,
+    exportPublicKey,
+    exportPrivateKey,
+    importECDHPublicKey,
+    importECDHPrivateKey,
+    importECDSAPublicKey,
+    importECDSAPrivateKey,
     deriveSharedSecret,
-    encryptMessage, decryptMessage,
-    encryptBinary, decryptBinary,
-    signPayload, verifySignature,
-    shredKey, shredEphemeralPrivateKey,
-    buildSealedEnvelope, openSealedEnvelope,
-    encryptKeyVault, decryptKeyVault,
-    arrayBufferToBase64, base64ToArrayBuffer, base64ToUint8Array,
+    encryptMessage,
+    decryptMessage,
+    encryptBinary,
+    decryptBinary,
+    signPayload,
+    verifySignature,
+    shredKey,
+    shredEphemeralPrivateKey,
+    shredIdentityKeys,
+    buildSealedEnvelope,
+    openSealedEnvelope,
+    encryptKeyVault,
+    decryptKeyVault,
+    arrayBufferToBase64,
+    base64ToArrayBuffer,
+    base64ToUint8Array,
   };
 })();
